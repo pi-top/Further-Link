@@ -11,13 +11,10 @@ case "${1}" in
   configure)
 
     CONFIG_FILE="/etc/bluetooth/main.conf"
-    if [ -f "$CONFIG_FILE" ]; then
-        # First, check if DeviceID is already set to false(to avoid duplication)
-        if grep -q '^\s*DeviceID\s*=\s*false' "$CONFIG_FILE"; then
-            echo "DeviceID already set to false in $CONFIG_FILE. No changes made."
-            exit 0
-        fi
-
+    # First, check if DeviceID is already set to false(to avoid duplication)
+    if [ -f "$CONFIG_FILE" ] && grep -q '^\s*DeviceID\s*=\s*false' "$CONFIG_FILE"; then
+        echo "DeviceID already set to false in $CONFIG_FILE. No changes made."
+    elif [ -f "$CONFIG_FILE" ]; then
         echo "Stopping Bluez from publishing the Device Information Service (DIS)"
 
         # If a commented-out #DeviceID line exists, insert after it.
