@@ -217,3 +217,54 @@ def test_new_certificate_served_without_restart(bundle_path, tmp_path):
     tls_bundle.load_saved_into(server)
 
     assert handshake_certificate(server) == x509.load_pem_x509_certificate(new_cert)
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    """Records keep_updated's sleeps and stops it after the given number."""
+    delays = []
+
+    def stop_after(count):
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays) > count:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(tls_bundle.asyncio, "sleep", sleep)
+        return delays
+
+    return stop_after
+
+
+def updates(monkeypatch, results):
+    """update_once fails (False) or succeeds (True) in the given order."""
+    results = iter(results)
+
+    async def update_once(context, active_not_after, on_update):
+        if not next(results):
+            raise OSError("no network")
+        return active_not_after
+
+    monkeypatch.setattr(tls_bundle, "update_once", update_once)
+
+
+async def test_keep_updated_backs_off_after_failures(sleeps, monkeypatch):
+    delays = sleeps(7)
+    updates(monkeypatch, [False] * 7)
+
+    with pytest.raises(asyncio.CancelledError):
+        await tls_bundle.keep_updated(None, NOW, None)
+
+    minutes = [d // 60 for d in delays]
+    assert minutes == [1, 2, 5, 15, 30, 60, 60, 60]
+
+
+async def test_keep_updated_resets_back_off_after_success(sleeps, monkeypatch):
+    delays = sleeps(6)
+    updates(monkeypatch, [False, False, True, True, False, False])
+
+    with pytest.raises(asyncio.CancelledError):
+        await tls_bundle.keep_updated(None, NOW, None)
+
+    check = tls_bundle.CHECK_SECONDS
+    assert delays == [60, 120, 300, check, check, 120, 300]

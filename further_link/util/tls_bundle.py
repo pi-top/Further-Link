@@ -21,7 +21,7 @@ MAX_BUNDLE_BYTES = 64 * 1024
 
 FIRST_CHECK_SECONDS = 60
 CHECK_SECONDS = 12 * 60 * 60
-RETRY_SECONDS = 60 * 60
+RETRY_SECONDS = (2 * 60, 5 * 60, 15 * 60, 30 * 60, 60 * 60)
 
 _PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z ]+)-----\r?\n.+?-----END \1-----", re.S)
 
@@ -164,11 +164,14 @@ async def keep_updated(
     on_update: Callable[[bytes], None],
 ) -> None:
     delay = FIRST_CHECK_SECONDS
+    failures = 0
     while True:
         await asyncio.sleep(delay)
         try:
             active_not_after = await update_once(context, active_not_after, on_update)
             delay = CHECK_SECONDS
+            failures = 0
         except Exception as e:
             logging.warning(f"Could not update TLS certificate: {e}")
-            delay = RETRY_SECONDS
+            delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS) - 1)]
+            failures += 1
