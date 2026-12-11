@@ -1,4 +1,5 @@
 import os
+import tempfile
 from typing import Optional
 
 from further_link.util.ssl_context import (
@@ -17,7 +18,11 @@ def create_ssl_certificate(pem: Optional[bytes] = None) -> None:
         saved = newer_saved_bundle(ssl_files)
         pem = saved.pem if saved else cert(ssl_files) + private_key(ssl_files)
 
-    tmp = VNC_CERTIFICATE_PATH + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(pem)
-    os.replace(tmp, VNC_CERTIFICATE_PATH)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(VNC_CERTIFICATE_PATH))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(pem)
+        os.replace(tmp, VNC_CERTIFICATE_PATH)
+    except BaseException:
+        os.remove(tmp)
+        raise
