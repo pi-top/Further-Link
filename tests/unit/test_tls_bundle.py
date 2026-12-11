@@ -6,6 +6,7 @@ import pytest
 from aiohttp import web
 from aioresponses import aioresponses as mock_http
 from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from further_link.util import tls_bundle
 
@@ -109,45 +110,49 @@ def test_read_saved_missing_or_bad(bundle_path):
     assert tls_bundle.read_saved() is None
 
 
+def server_context():
+    return ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+
+
 @pytest.mark.asyncio
 async def test_update_once_uses_newer_bundle(http, bundle_path, mocker):
-    data = make_bundle(days=90)
+    key = make_key()
+    cert = make_cert(key, days=90)
+    data = cert + encrypted(key)
     http.get(tls_bundle.BUNDLE_URL, body=data)
-    context = mocker.Mock()
+    context = server_context()
     on_update = mocker.Mock()
 
     not_after = await tls_bundle.update_once(context, NOW, on_update)
 
     assert not_after == NOW + timedelta(days=90)
     assert bundle_path.read_bytes() == data
-    context.load_cert_chain.assert_called_once_with(
-        str(bundle_path), password=tls_bundle.BUNDLE_PASSWORD
-    )
+    assert handshake_certificate(context) == x509.load_pem_x509_certificate(cert)
     on_update.assert_called_once_with(tls_bundle.parse_bundle(data).pem)
 
 
 @pytest.mark.asyncio
 async def test_update_once_ignores_older_bundle(http, bundle_path, mocker):
     http.get(tls_bundle.BUNDLE_URL, body=make_bundle(days=30))
-    context = mocker.Mock()
+    context = server_context()
     on_update = mocker.Mock()
     active = NOW + timedelta(days=60)
 
     assert await tls_bundle.update_once(context, active, on_update) == active
     assert not bundle_path.exists()
-    context.load_cert_chain.assert_not_called()
+    assert context.sni_callback is None
     on_update.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_update_once_rejects_untrusted_bundle(http, bundle_path, mocker):
     http.get(tls_bundle.BUNDLE_URL, body=make_bundle(self_signed=True))
-    context = mocker.Mock()
+    context = server_context()
     on_update = mocker.Mock()
 
     with pytest.raises(ssl.SSLCertVerificationError):
         await tls_bundle.update_once(context, NOW, on_update)
-    context.load_cert_chain.assert_not_called()
+    assert context.sni_callback is None
     on_update.assert_not_called()
 
 
@@ -217,3 +222,70 @@ def test_new_certificate_served_without_restart(bundle_path, tmp_path):
     tls_bundle.load_saved_into(server)
 
     assert handshake_certificate(server) == x509.load_pem_x509_certificate(new_cert)
+
+
+def test_new_certificate_replaces_old_of_other_key_type(bundle_path, tmp_path):
+    old_key = ec.generate_private_key(ec.SECP256R1())
+    (tmp_path / "old.pem").write_bytes(make_cert(old_key, days=10) + encrypted(old_key))
+    server = server_context()
+    server.load_cert_chain(
+        str(tmp_path / "old.pem"), password=tls_bundle.BUNDLE_PASSWORD
+    )
+
+    new_key = make_key()
+    new_cert = make_cert(new_key, days=90)
+    tls_bundle.save(tls_bundle.parse_bundle(new_cert + encrypted(new_key)))
+    tls_bundle.load_saved_into(server)
+
+    assert handshake_certificate(server) == x509.load_pem_x509_certificate(new_cert)
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    """Records keep_updated's sleeps and stops it after the given number."""
+    delays = []
+
+    def stop_after(count):
+        async def sleep(delay):
+            delays.append(delay)
+            if len(delays) > count:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(tls_bundle.asyncio, "sleep", sleep)
+        return delays
+
+    return stop_after
+
+
+def updates(monkeypatch, results):
+    """update_once fails (False) or succeeds (True) in the given order."""
+    results = iter(results)
+
+    async def update_once(context, active_not_after, on_update):
+        if not next(results):
+            raise OSError("no network")
+        return active_not_after
+
+    monkeypatch.setattr(tls_bundle, "update_once", update_once)
+
+
+async def test_keep_updated_backs_off_after_failures(sleeps, monkeypatch):
+    delays = sleeps(7)
+    updates(monkeypatch, [False] * 7)
+
+    with pytest.raises(asyncio.CancelledError):
+        await tls_bundle.keep_updated(None, NOW, None)
+
+    minutes = [d // 60 for d in delays]
+    assert minutes == [1, 2, 5, 15, 30, 60, 60, 60]
+
+
+async def test_keep_updated_resets_back_off_after_success(sleeps, monkeypatch):
+    delays = sleeps(6)
+    updates(monkeypatch, [False, False, True, True, False, False])
+
+    with pytest.raises(asyncio.CancelledError):
+        await tls_bundle.keep_updated(None, NOW, None)
+
+    check = tls_bundle.CHECK_SECONDS
+    assert delays == [60, 120, 300, check, check, 120, 300]
