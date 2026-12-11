@@ -125,8 +125,15 @@ def save(bundle: Bundle) -> None:
 
 
 def load_saved_into(context: ssl.SSLContext) -> None:
+    # A fresh context, so no older certificate of another key type stays loaded
+    saved = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    saved.load_cert_chain(BUNDLE_PATH, password=BUNDLE_PASSWORD)
+
+    def use_saved(ssl_object, server_name, initial_context):
+        ssl_object.context = saved
+
     # new connections use it; open ones keep the old certificate
-    context.load_cert_chain(BUNDLE_PATH, password=BUNDLE_PASSWORD)
+    context.sni_callback = use_saved
 
 
 async def fetch() -> Bundle:
