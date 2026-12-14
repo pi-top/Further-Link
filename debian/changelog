@@ -1,3 +1,9 @@
+further-link (5.13.2-1) bookworm; urgency=medium
+
+  * Restart on upgrade, retry certificate downloads sooner, serve only the new certificate (#217)
+
+ -- pi-top <deb-maintainers@pi-top.com>  Mon, 14 Dec 2026 16:51:37 +0000
+
 further-link (5.13.1-1) bookworm; urgency=medium
 
   * Read the whole TLS bundle download, not just its first piece (#215)
