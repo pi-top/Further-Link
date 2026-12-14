@@ -1,4 +1,5 @@
 import codecs
+import os
 import ssl
 from datetime import timedelta
 from types import SimpleNamespace
@@ -88,3 +89,26 @@ def test_vnc_certificate_rewritten_with_given_pem(packaged):
 
     with open(vnc.VNC_CERTIFICATE_PATH, "rb") as f:
         assert f.read() == bundle.pem
+
+
+def test_vnc_certificate_not_written_through_planted_temp_file(packaged, tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"untouched")
+    os.symlink(victim, vnc.VNC_CERTIFICATE_PATH + ".tmp")
+
+    vnc.create_ssl_certificate(b"pem")
+
+    assert victim.read_bytes() == b"untouched"
+    with open(vnc.VNC_CERTIFICATE_PATH, "rb") as f:
+        assert f.read() == b"pem"
+    assert os.stat(vnc.VNC_CERTIFICATE_PATH).st_mode & 0o777 == 0o600
+
+
+def test_vnc_certificate_temp_file_removed_on_failure(packaged, tmp_path, mocker):
+    before = set(tmp_path.iterdir())
+    mocker.patch.object(vnc.os, "replace", side_effect=OSError("disk full"))
+
+    with pytest.raises(OSError):
+        vnc.create_ssl_certificate(b"pem")
+
+    assert set(tmp_path.iterdir()) == before
